@@ -1,0 +1,23 @@
+{
+  "name": "stalker-hub",
+  "version": "0.1.0",
+  "description": "Discord mission board bot for a S.T.A.L.K.E.R. Anomaly roleplay server",
+  "license": "CC0-1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "start": "node --env-file=.env src/index.ts",
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "discord.js": "^14.29.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "typescript": "^7.1.2"
+  }
+}

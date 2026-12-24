@@ -1,2 +1,76 @@
 # S.T.A.L.K.E.R.Hub
-Discord bot mission board for S.T.A.L.K.E.R. Anomaly roleplay server 
+
+Discord mission board bot for a S.T.A.L.K.E.R. Anomaly roleplay server.
+
+One permanent message in a channel lists every mission. The bot edits that message whenever something changes, and anyone can press **Refresh**, turn pages, filter by status, or open a mission to sign up.
+
+## Set up
+
+1. Create an app in the [Discord Developer Portal](https://discord.com/developers/applications).
+   - **Bot** page: press **Reset Token** and keep the token private. It is the bot's password.
+   - **Installation** page, Guild Install: add the scopes `bot` and `applications.commands`, and the permissions View Channels, Send Messages, Embed Links and Read Message History.
+   - Open the install link and add the bot to your server.
+2. Install [Node.js](https://nodejs.org) 24, then download this repository.
+3. In the repository folder, copy `.env.example` to `.env` and paste the token after `DISCORD_TOKEN=`. Git ignores `.env`, so the token is never committed.
+4. Run these in the repository folder:
+
+   ```
+   npm install
+   npm start
+   ```
+
+   If PowerShell says that running scripts is disabled, type `npm.cmd install` and `npm.cmd start` instead.
+
+   The bot is ready when it prints `Logged in as …`. It stays online while that window is open.
+5. In Discord, run `/setup` and choose the board channel, the posts channel and the GM role. Use separate channels, and stop members from chatting in the board channel so the board stays in view.
+
+The bot needs its permissions in the board channel, the posts channel, and every channel where missions start. To let it ping the GM role, turn on "Allow anyone to @mention this role" for that role.
+
+## Commands
+
+| Command | Who | What it does |
+| --- | --- | --- |
+| `/setup` | Manage Server | Chooses the channels and GM role, and posts the board |
+| `/board` | GMs | Posts the board again at the bottom of its channel |
+| `/mission add` | Anyone | Adds a mission to the board |
+| `/mission edit` | Anyone | Changes a mission. Once it has started, only its creator and GMs can |
+| `/mission view`, `/mission roster` | Anyone | Shows one mission, or who is involved in all of them |
+| `/mission launch` | GMs | Makes a mission active and pings everyone who joined |
+| `/mission status` | GMs, or the poster if there are no GM slots | Marks a mission stalled or available |
+| `/mission close` | Same, and posters can withdraw a mission that hasn't started | Takes a mission off the board |
+| `/mission announce` | GMs | Posts extra information and pings everyone who joined |
+| `/mission random` | GMs | Rolls a mission from the tables |
+| `/table list`, `/table add`, `/table remove` | GMs | Edits the tables |
+
+People with Manage Server count as GMs. A mission needs at least 1 player and 1 GM, or 2 players and no GM. Type `\n` in a command for a line break.
+
+A random mission only needs a start channel. Everything else can be rolled or given:
+
+```
+/mission random start:#cordon type:hunt danger:High players:3 gms:1
+```
+
+## Random tables
+
+A table is a named list, and the bot picks one entry at random.
+
+- `hunt.title`, `hunt.description`, `hunt.reward`, `hunt.danger`, `hunt.factions`, `hunt.contact` and `hunt.intro` fill in a mission of type `hunt`. Adding an entry to a new `something.title` table creates the type `something`.
+- `any.reward`, `any.intro` and so on are used when a type has no table of its own.
+- `{mutant}` inside an entry rolls on the table called `mutant`. It gives the same answer everywhere in one mission, so the title and description agree.
+
+`/setup` fills in a few example tables the first time.
+
+## Development
+
+`npm test` runs the tests without connecting to Discord. `npm run typecheck` checks the types. Missions are stored in `data/missions.db`. To back them up, stop the bot and copy the `data` folder.
+
+| File | Job |
+| --- | --- |
+| `src/index.ts` | Logs in and registers the commands |
+| `src/commands.ts` | Describes the slash commands to Discord |
+| `src/bot.ts` | Responds to commands, buttons and menus |
+| `src/rules.ts` | Decides who can do what, and when a mission is full |
+| `src/random.ts` | Rolls random missions |
+| `src/views.ts` | Draws the board and mission messages |
+| `src/store.ts` | Saves everything in a SQLite file |
+| `src/starter-tables.ts` | Example random tables |
