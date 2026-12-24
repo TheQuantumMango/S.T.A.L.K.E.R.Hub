@@ -86,6 +86,7 @@ function harness() {
       getSubcommand: () => sub ?? null,
       getString: get, getInteger: get, getBoolean: get,
       getChannel: (option: string) => (options[option] ? { id: options[option] } : null),
+      getUser: (option: string) => (options[option] ? { id: options[option], bot: options[option] === "robot" } : null),
       getRole: (option: string) => (options[option] ? { id: options[option] } : null),
     };
     await bot.handle(interaction as Interaction);
@@ -213,7 +214,7 @@ test("largest allowed content fits Discord's limits", () => {
 });
 
 test("command definitions stay inside Discord's size limit", () => {
-  assert.equal(commands.length, 4);
+  assert.equal(commands.length, 5);
   for (const command of commands) assert.ok(JSON.stringify(command).length < 8000);
 });
 
@@ -249,4 +250,45 @@ test("without Attach Files the post falls back to text, and restarting adds the 
   const edit = (id: string) => discord.edits.findLast((candidate) => candidate.id === id)!;
   assert.equal(edit(post.id).payload.files.length, 1);
   assert.equal(edit(discord.last("board").id).payload.files.length, 1);
+});
+
+test("players add XP to themselves, and GMs to anyone", async () => {
+  const { run, store, setup, add } = harness();
+  await setup();
+  await add("ann");
+  const text = (reply: any): string => reply.embeds[0].data.description;
+
+  const first = await run("ann", "xp add", { amount: 60, note: "Boar hunt", mission: 1 });
+  assert.equal(first.flags, undefined);
+  assert.match(text(first), /0 → 60 XP[^]*Novice[^]*60%\*\* to Trainee \(40 XP to go\)/);
+  assert.match(text(first), /Mission #1 · Delivery/);
+  assert.match(text(await run("gm1", "xp add", { amount: 50, note: "Good RP", user: "ann" })), /60 → 110 XP[^]*Rank up: Novice → \*\*Trainee[^]*Added by <@gm1>/);
+
+  assert.match((await run("bob", "xp add", { amount: 5, note: "x", user: "ann" })).content, /only add XP to yourself/);
+  assert.match((await run("ann", "xp add", { amount: -5, note: "x" })).content, /Only GMs can take XP away/);
+  assert.match((await run("gm1", "xp add", { amount: -500, note: "x", user: "ann" })).content, /less than 0/);
+  assert.match((await run("ann", "xp add", { amount: 5, note: "x", mission: 9 })).content, /no mission #9/);
+  assert.match((await run("gm1", "xp add", { amount: 5, note: "x", user: "robot" })).content, /Bots/);
+  assert.equal(store.xpTotal("guild", "ann"), 110);
+
+  assert.match(text(await run("bob", "xp check", { user: "ann" })), /110 XP/);
+  const history = text(await run("bob", "xp history", { user: "ann" }));
+  assert.match(history, /\+50\*\* · Good RP · by <@gm1>[^]*\+60\*\* · Boar hunt · mission #1/);
+});
+
+test("long XP histories have pages", async () => {
+  const { store, press } = harness();
+  for (let i = 1; i <= 23; i++) store.addXp("guild", { userId: "ann", amount: i, note: "n".repeat(200), missionId: 99999, addedBy: "8".repeat(20) });
+  const last = await press("bob", "xp|next|ann|2");
+  assert.match(last.embeds[0].data.footer.text, /Page 3 of 3 · 23 entries/);
+  assert.equal(last.embeds[0].data.description.split("\n").length, 5);
+  assert.ok((await press("bob", "xp|open|ann|0")).embeds[0].data.description.length <= 4096);
+});
+
+test("GMs change the ranks", async () => {
+  const { run } = harness();
+  assert.match((await run("ann", "xp rank-set", { rank: "Rookie", at: 10 })).content, /Only GMs/);
+  assert.match((await run("admin", "xp rank-set", { rank: "Rookie", at: 100 })).content, /Trainee already needs 100/);
+  assert.match((await run("admin", "xp rank-set", { rank: "trainee", at: 150 })).content, /\*\*trainee\*\* · 150 XP/);
+  assert.doesNotMatch((await run("admin", "xp rank-remove", { rank: "legend" })).content, /Legend/);
 });

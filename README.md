@@ -28,7 +28,7 @@ The bot needs its permissions in the board channel, the posts channel, and every
 
 ## Update
 
-Your `.env` file and the `data` folder, which holds the missions, are not part of the download, so replacing the other files keeps both.
+Your `.env` file, the `icons` folder and the `data` folder, which holds missions and XP, are not part of the download, so replacing the other files keeps them.
 
 1. Stop the bot with Ctrl+C.
 2. Copy the new files over the old ones, and choose to replace them.
@@ -48,6 +48,10 @@ Your `.env` file and the `data` folder, which holds the missions, are not part o
 | `/mission close` | Same, and posters can withdraw a mission that hasn't started | Takes a mission off the board |
 | `/mission announce` | GMs | Posts extra information and pings everyone who joined |
 | `/mission random` | GMs | Rolls a mission from the tables |
+| `/xp add` | Anyone for themselves, GMs for anyone | Adds XP with a note and, if there was one, the mission number |
+| `/xp check`, `/xp history` | Anyone | Shows someone's XP and rank, or every XP change they have had |
+| `/xp ranks` | Anyone | Lists the ranks |
+| `/xp rank-set`, `/xp rank-remove` | GMs | Changes the ranks |
 | `/table list`, `/table add`, `/table remove` | GMs | Edits the tables |
 
 People with Manage Server count as GMs. A mission needs at least 1 player and 1 GM, or 2 players and no GM. Type `\n` in a command for a line break.
@@ -57,6 +61,12 @@ A random mission only needs a start channel. Everything else can be rolled or gi
 ```
 /mission random start:#cordon type:hunt danger:High players:3 gms:1
 ```
+
+## Icons
+
+Put PNG files in a folder called `icons` and restart the bot. It uploads each one as an emoji owned by the bot's app, named after the file, so they don't use up the server's emoji slots. The bot uses these names if they exist, and plain emojis if not: `new_task`, `update_task`, `task_done`, `pda_info` and `money`.
+
+To replace an icon, delete the emoji on the **Emojis** page of the app in the Developer Portal, then restart the bot. Git ignores the folder, so don't expect icons in the download.
 
 ## Random tables
 
@@ -70,7 +80,7 @@ A table is a named list, and the bot picks one entry at random.
 
 ## Development
 
-`npm test` runs the tests without connecting to Discord. `npm run typecheck` checks the types. Missions are stored in `data/missions.db`. To back them up, stop the bot and copy the `data` folder.
+`npm test` runs the tests without connecting to Discord. `npm run typecheck` checks the types. Missions and XP are stored in `data/missions.db`. To back them up, stop the bot and copy the `data` folder.
 
 | File | Job |
 | --- | --- |
@@ -81,5 +91,7 @@ A table is a named list, and the bot picks one entry at random.
 | `src/random.ts` | Rolls random missions |
 | `src/views.ts` | Lays out the text and buttons of the board and mission messages |
 | `src/card.ts` | Draws the taskboard pictures |
+| `src/xp.ts` | Works out ranks and progress, and holds the starter ranks |
+| `src/icons.ts` | Uploads icons to the bot's app |
 | `src/store.ts` | Saves everything in a SQLite file |
 | `src/starter-tables.ts` | Example random tables |
