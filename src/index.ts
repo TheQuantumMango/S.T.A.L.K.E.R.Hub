@@ -30,7 +30,12 @@ async function register(guild: Guild): Promise<void> {
 
 client.once(Events.ClientReady, async (ready) => {
   console.log(`Logged in as ${ready.user.tag}`);
-  await Promise.all(ready.guilds.cache.map(register));
+  await Promise.all(
+    ready.guilds.cache.map(async (guild) => {
+      await register(guild);
+      await bot.refreshAll(guild.id);
+    }),
+  );
 });
 client.on(Events.GuildCreate, register);
 client.on(Events.InteractionCreate, (interaction) => bot.handle(interaction));

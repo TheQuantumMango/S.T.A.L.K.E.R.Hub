@@ -36,6 +36,8 @@ export interface Mission extends MissionFields {
   editedBy: string | null;
   postChannelId: string | null;
   postMessageId: string | null;
+  /** Identifies the picture now on the mission's post, or null if it has none. */
+  cardKey: string | null;
   fullNotified: boolean;
 }
 
@@ -49,6 +51,8 @@ export interface Settings {
   boardMessageId: string | null;
   postsChannelId: string;
   gmRoleId: string;
+  /** Identifies the banner now on the board, or null if it has none. */
+  bannerKey: string | null;
 }
 
 export interface TableEntry {
@@ -73,6 +77,7 @@ const COLUMNS: Record<keyof Omit<Mission, "guildId" | "id">, string> = {
   editedBy: "edited_by",
   postChannelId: "post_channel_id",
   postMessageId: "post_message_id",
+  cardKey: "card_key",
   fullNotified: "full_notified",
 };
 
@@ -122,6 +127,12 @@ CREATE TABLE IF NOT EXISTS table_entries (
 CREATE TABLE IF NOT EXISTS seeded_guilds (guild_id TEXT PRIMARY KEY);
 `;
 
+/** Columns added after the first version. Older databases get them on startup and keep their data. */
+const ADDED_COLUMNS = [
+  ["missions", "card_key"],
+  ["settings", "banner_key"],
+] as const;
+
 type Row = Record<string, string | number | null>;
 
 function toMission(row: Row): Mission {
@@ -139,6 +150,10 @@ export class Store {
     if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
     this.db = new DatabaseSync(path);
     this.db.exec(SCHEMA);
+    for (const [table, column] of ADDED_COLUMNS) {
+      const existing = this.db.prepare(`PRAGMA table_info(${table})`).all() as Row[];
+      if (!existing.some((info) => info.name === column)) this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT`);
+    }
   }
 
   close(): void {
@@ -165,13 +180,19 @@ export class Store {
       boardMessageId: row.board_message_id as string | null,
       postsChannelId: row.posts_channel_id as string,
       gmRoleId: row.gm_role_id as string,
+      bannerKey: row.banner_key as string | null,
     };
   }
 
   saveSettings(guildId: string, settings: Settings): void {
     this.db
-      .prepare("INSERT OR REPLACE INTO settings VALUES (?, ?, ?, ?, ?)")
-      .run(guildId, settings.boardChannelId, settings.boardMessageId, settings.postsChannelId, settings.gmRoleId);
+      .prepare(
+        `INSERT OR REPLACE INTO settings (guild_id, board_channel_id, board_message_id, posts_channel_id, gm_role_id, banner_key)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        guildId, settings.boardChannelId, settings.boardMessageId, settings.postsChannelId, settings.gmRoleId, settings.bannerKey,
+      );
   }
 
   createMission(guildId: string, creatorId: string, fields: MissionFields): Mission {

@@ -1,4 +1,5 @@
 import {
+  AttachmentBuilder,
   DiscordAPIError,
   EmbedBuilder,
   MessageFlags,
@@ -13,6 +14,7 @@ import {
   type StringSelectMenuInteraction,
   type TextChannel,
 } from "discord.js";
+import { BANNER_KEY, cardKey, drawBanner, drawCard, type Card } from "./card.ts";
 import { LIMITS } from "./commands.ts";
 import { missionTypes, rollMission, TABLE_NAME } from "./random.ts";
 import { canManage, checkEdit, checkLaunch, checkSlots, countJoined, isFull, nextSignup, UserError } from "./rules.ts";
@@ -21,6 +23,9 @@ import { boardView, clip, missionView, rosterView, type Filter, type View } from
 
 type Command = ChatInputCommandInteraction<"cached">;
 
+type Reply = View & { files?: AttachmentBuilder[] };
+
+const CARD_CACHE_SIZE = 50;
 const EPHEMERAL = MessageFlags.Ephemeral;
 
 /** Slash command options are single-line, so people type \n for a line break. */
@@ -35,6 +40,7 @@ function isCode(error: unknown, code: number): boolean {
 export class Bot {
   private client: Client;
   private store: Store;
+  private cards = new Map<string, Card>();
 
   constructor(client: Client, store: Store) {
     this.client = client;
@@ -88,24 +94,96 @@ export class Bot {
     return channel as TextChannel;
   }
 
-  private view(mission: Mission): View {
-    return missionView(mission, this.store.signups(mission.guildId, mission.id));
+  private card(mission: Mission): Card {
+    const key = cardKey(mission);
+    let card = this.cards.get(key);
+    if (!card) {
+      card = drawCard(mission);
+      if (this.cards.size >= CARD_CACHE_SIZE) this.cards.delete(this.cards.keys().next().value!);
+      this.cards.set(key, card);
+    }
+    return card;
+  }
+
+  private view(mission: Mission, hasCard: boolean): View {
+    return missionView(mission, this.store.signups(mission.guildId, mission.id), hasCard ? this.card(mission) : null);
+  }
+
+  private cardFile(mission: Mission): AttachmentBuilder {
+    return new AttachmentBuilder(this.card(mission).png, {
+      name: `task-${mission.id}.png`,
+      description: clip(`${mission.title}. Danger: ${mission.danger}. Reward: ${mission.reward}. ${mission.description}`, 1000),
+    });
+  }
+
+  /** A private copy of the mission, with its card if the bot may attach files here. */
+  private privateView(mission: Mission, canAttach: boolean): Reply {
+    return { ...this.view(mission, canAttach), files: canAttach ? [this.cardFile(mission)] : [] };
+  }
+
+  private canAttach(channel: TextChannel): boolean {
+    return channel.permissionsFor(this.client.user!)?.has(PermissionFlagsBits.AttachFiles) ?? false;
+  }
+
+  /**
+   * The mission's public post. Discord keeps a message's picture unless told otherwise, so the
+   * card is only uploaded when it is missing or out of date.
+   */
+  private post(mission: Mission, channel: TextChannel) {
+    const key = cardKey(mission);
+    if (mission.cardKey === key) return { payload: this.view(mission, true), key };
+    const attach = this.canAttach(channel);
+    const files = attach ? [this.cardFile(mission)] : [];
+    return { payload: { ...this.view(mission, attach), files, attachments: [] }, key: attach ? key : null };
+  }
+
+  /** Brings every open mission's post and the board up to date, so a new version shows straight away. */
+  async refreshAll(guildId: string): Promise<void> {
+    if (!this.store.getSettings(guildId)) return;
+    for (const mission of this.store.openMissions(guildId)) {
+      await this.updatePost(mission).catch((error) => console.error(`Could not update the post for mission ${mission.id}:`, error));
+    }
+    await this.updateBoard(guildId).catch((error) => console.error("Could not update the board:", error));
+  }
+
+  private async updatePost(mission: Mission): Promise<void> {
+    if (!mission.postChannelId || !mission.postMessageId) return;
+    const channel = await this.channel(mission.postChannelId);
+    const { payload, key } = this.post(mission, channel);
+    try {
+      await channel.messages.edit(mission.postMessageId, payload);
+      this.store.updateMission(mission.guildId, mission.id, { cardKey: key });
+    } catch (error) {
+      if (!isCode(error, RESTJSONErrorCodes.UnknownMessage)) throw error;
+      // Someone deleted the post. The mission stays on the board, without a link.
+      this.store.updateMission(mission.guildId, mission.id, { postChannelId: null, postMessageId: null, cardKey: null });
+    }
   }
 
   /** Edits the permanent board in place, or posts it again if someone deleted it. */
   private async updateBoard(guildId: string): Promise<void> {
     const settings = this.settings(guildId);
     const channel = await this.channel(settings.boardChannelId);
+    const attach = this.canAttach(channel);
+    const bannerKey = attach ? BANNER_KEY : null;
+    const banner = () => ({
+      files: attach ? [new AttachmentBuilder(drawBanner(), { name: "taskboard.png", description: "S.T.A.L.K.E.R. Taskboard" })] : [],
+    });
     if (settings.boardMessageId) {
+      const upload = attach && settings.bannerKey !== BANNER_KEY;
       try {
-        await channel.messages.edit(settings.boardMessageId, boardView(this.store, guildId));
+        await channel.messages.edit(settings.boardMessageId, {
+          ...boardView(this.store, guildId),
+          ...(upload ? { ...banner(), attachments: [] } : {}),
+        });
+        if (upload) this.store.saveSettings(guildId, { ...settings, bannerKey });
         return;
       } catch (error) {
         if (!isCode(error, RESTJSONErrorCodes.UnknownMessage)) throw error;
       }
     }
-    const message = await channel.send(boardView(this.store, guildId));
-    this.store.saveSettings(guildId, { ...settings, boardMessageId: message.id });
+    const message = await channel.send({ ...boardView(this.store, guildId), ...banner() });
+    this.store.saveSettings(guildId, { ...settings, boardMessageId: message.id, bannerKey });
   }
 
   /**
@@ -114,10 +192,9 @@ export class Bot {
    */
   private async sync(mission: Mission, alreadyShownIn?: string): Promise<string> {
     const problems: string[] = [];
-    if (mission.postChannelId && mission.postMessageId && mission.postMessageId !== alreadyShownIn) {
+    if (mission.postMessageId !== alreadyShownIn || mission.cardKey !== cardKey(mission)) {
       try {
-        const channel = await this.channel(mission.postChannelId);
-        await channel.messages.edit(mission.postMessageId, this.view(mission));
+        await this.updatePost(mission);
       } catch (error) {
         console.error(`Could not update the post for mission ${mission.id}:`, error);
         problems.push("mission post");
@@ -139,8 +216,14 @@ export class Bot {
     let published = mission;
     try {
       const channel = await this.channel(this.settings(mission.guildId).postsChannelId);
-      const message = await channel.send({ content: "📢 **New mission on the board**", ...this.view(mission) });
-      published = this.store.updateMission(mission.guildId, mission.id, { postChannelId: channel.id, postMessageId: message.id });
+      const { payload, key } = this.post(mission, channel);
+      const message = await channel.send({ content: "📢 **New mission on the board**", ...payload });
+      published = this.store.updateMission(mission.guildId, mission.id, {
+        postChannelId: channel.id,
+        postMessageId: message.id,
+        cardKey: key,
+      });
+      if (!key) warning = `\n⚠️ I need the Attach Files permission in <#${channel.id}> to add the mission's picture.`;
     } catch (error) {
       console.error(`Could not post mission ${mission.id}:`, error);
       warning = "\n⚠️ Saved, but I couldn't post it. Check that I can view, send messages and embed links in the posts channel.";
@@ -182,7 +265,7 @@ export class Bot {
     await interaction.editReply(typeof reply === "string" ? { content: reply } : reply);
   }
 
-  private run(name: string, interaction: Command): Promise<string | View> {
+  private run(name: string, interaction: Command): Promise<string | Reply> {
     switch (name) {
       case "setup": return this.setup(interaction);
       case "board": return this.repostBoard(interaction);
@@ -212,6 +295,7 @@ export class Bot {
       boardMessageId: previous?.boardChannelId === boardChannelId ? previous.boardMessageId : null,
       postsChannelId: options.getChannel("posts", true).id,
       gmRoleId: options.getRole("gm_role", true).id,
+      bannerKey: previous?.boardChannelId === boardChannelId ? previous.bannerKey : null,
     });
     this.store.seedTables(guildId);
     try {
@@ -337,8 +421,9 @@ export class Bot {
     return `Updated ${label(mission)}.${warning}`;
   }
 
-  private async show(interaction: Command): Promise<View> {
-    return this.view(this.mission(interaction.guildId, interaction.options.getInteger("id", true)));
+  private async show(interaction: Command): Promise<Reply> {
+    const mission = this.mission(interaction.guildId, interaction.options.getInteger("id", true));
+    return this.privateView(mission, interaction.appPermissions.has(PermissionFlagsBits.AttachFiles));
   }
 
   private async roster(interaction: Command): Promise<View> {
@@ -356,7 +441,7 @@ export class Bot {
     const users = signups.filter((signup) => signup.kind.endsWith("_joined")).map((signup) => signup.userId);
     const embed = new EmbedBuilder()
       .setTitle(`#${mission.id} · ${mission.title}`)
-      .setColor(0x9b1c1c)
+      .setColor(0xd8392f)
       .setDescription(mission.intro || mission.description);
     if (mission.contact) embed.addFields({ name: "Contact", value: mission.contact });
     const message = {
@@ -412,7 +497,7 @@ export class Bot {
       embeds: [
         new EmbedBuilder()
           .setTitle(`📻 #${mission.id} · ${mission.title}`)
-          .setColor(0xc9a227)
+          .setColor(0xdcd66a)
           .setDescription(withLineBreaks(options.getString("message", true)))
           .addFields({ name: "From", value: `<@${user.id}>` }),
       ],
@@ -464,7 +549,7 @@ export class Bot {
       const signups = this.store.signups(guildId, mission.id);
       const next = nextSignup(mission, signups, user.id, detail as SignupKind, this.isGm(interaction.member));
       this.store.setSignup(guildId, mission.id, user.id, next);
-      await interaction.update(this.view(mission));
+      await interaction.update(this.view(mission, interaction.message.attachments.size > 0));
       await this.sync(mission, interaction.message.id);
       await this.announceIfFilled(mission, isFull(mission, signups));
     }
@@ -472,7 +557,8 @@ export class Bot {
 
   private async pick(interaction: StringSelectMenuInteraction<"cached">): Promise<void> {
     const mission = this.mission(interaction.guildId, Number(interaction.values[0]));
-    await interaction.reply({ ...this.view(mission), flags: EPHEMERAL });
+    const canAttach = interaction.appPermissions.has(PermissionFlagsBits.AttachFiles);
+    await interaction.reply({ ...this.privateView(mission, canAttach), flags: EPHEMERAL });
   }
 
   private async autocomplete(interaction: AutocompleteInteraction<"cached">): Promise<void> {

@@ -11,8 +11,10 @@ class FakeDiscord {
   sent: { channel: string; id: string; payload: any }[] = [];
   edits: { channel: string; id: string; payload: any }[] = [];
   blocked = new Set<string>();
+  canAttach = true;
 
   client = {
+    user: {},
     channels: {
       fetch: async (id: string) => {
         if (this.blocked.has(id)) throw new Error("Missing Access");
@@ -20,6 +22,7 @@ class FakeDiscord {
           id,
           guild: {},
           isTextBased: () => true,
+          permissionsFor: () => new PermissionsBitField(this.canAttach ? "AttachFiles" : []),
           send: async (payload: any) => {
             for (const part of [...(payload.embeds ?? []), ...(payload.components ?? [])]) part.toJSON();
             const message = { channel: id, id: `m${this.sent.length + 1}`, payload };
@@ -58,6 +61,7 @@ function harness() {
         permissions: new PermissionsBitField(user === "admin" ? "ManageGuild" : []),
         roles: { cache: new Map(user.startsWith("gm") ? [[GM_ROLE, {}]] : []) },
       },
+      appPermissions: new PermissionsBitField("AttachFiles"),
       deferred: false,
       replied: false,
       inCachedGuild: () => true,
@@ -91,7 +95,7 @@ function harness() {
   const press = async (user: string, customId: string, messageId = "elsewhere"): Promise<any> => {
     const { interaction, replies } = base(user, "button");
     interaction.customId = customId;
-    interaction.message = { id: messageId };
+    interaction.message = { id: messageId, attachments: new Map([["card", {}]]) };
     await bot.handle(interaction as Interaction);
     return replies.at(-1);
   };
@@ -99,7 +103,7 @@ function harness() {
   const setup = () => run("admin", "setup", { board: "board", posts: "posts", gm_role: GM_ROLE });
   const add = (user: string, options: Record<string, unknown> = {}) =>
     run(user, "mission add", { title: "Delivery", description: "Carry it", reward: "2,000 RU", danger: "Low", start: "start", ...options });
-  return { discord, store, run, press, setup, add };
+  return { bot, discord, store, run, press, setup, add };
 }
 
 test("a mission goes from posted to full to launched to closed", async () => {
@@ -197,7 +201,7 @@ test("largest allowed content fits Discord's limits", () => {
   }
   const guild = "9".repeat(20);
   const mission = store.getMission(guild, 1)!;
-  for (const view of [boardView(store, guild), boardView(store, guild, "ACTIVE", 7), rosterView(store, guild), missionView(mission, store.signups(guild, 1))]) {
+  for (const view of [boardView(store, guild), boardView(store, guild, "ACTIVE", 7), rosterView(store, guild), missionView(mission, store.signups(guild, 1), null), missionView(mission, store.signups(guild, 1), { complete: true })]) {
     const embed = view.embeds[0]!.toJSON();
     const fields = embed.fields ?? [];
     const size = [embed.title, embed.description, embed.footer?.text, ...fields.flatMap((f) => [f.name, f.value])].join("").length;
@@ -211,4 +215,38 @@ test("largest allowed content fits Discord's limits", () => {
 test("command definitions stay inside Discord's size limit", () => {
   assert.equal(commands.length, 4);
   for (const command of commands) assert.ok(JSON.stringify(command).length < 8000);
+});
+
+test("cards are uploaded once, then again only when the mission changes", async () => {
+  const { discord, store, run, press, setup, add } = harness();
+  await setup();
+  await add("ann");
+  const post = discord.last("posts");
+  assert.equal(post.payload.files.length, 1);
+  assert.equal(post.payload.embeds[0].data.fields, undefined);
+
+  const postEdits = () => discord.edits.filter((edit) => edit.id === post.id);
+  await press("bob", "signup|player_interested|1");
+  assert.equal(postEdits().at(-1)!.payload.files, undefined);
+  await run("ann", "mission edit", { id: 1, reward: "One bolt" });
+  assert.equal(postEdits().at(-1)!.payload.files.length, 1);
+  assert.deepEqual(postEdits().at(-1)!.payload.attachments, []);
+  assert.equal(postEdits().length, 2);
+  assert.ok(store.getMission("guild", 1)!.cardKey!.includes("One bolt"));
+});
+
+test("without Attach Files the post falls back to text, and restarting adds the card later", async () => {
+  const { bot, discord, setup, add } = harness();
+  discord.canAttach = false;
+  await setup();
+  assert.match((await add("ann")).content, /Attach Files/);
+  const post = discord.last("posts");
+  assert.equal(post.payload.files.length, 0);
+  assert.match(post.payload.embeds[0].data.description, /Carry it/);
+
+  discord.canAttach = true;
+  await bot.refreshAll("guild");
+  const edit = (id: string) => discord.edits.findLast((candidate) => candidate.id === id)!;
+  assert.equal(edit(post.id).payload.files.length, 1);
+  assert.equal(edit(discord.last("board").id).payload.files.length, 1);
 });

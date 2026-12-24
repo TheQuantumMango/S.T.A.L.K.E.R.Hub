@@ -8,7 +8,7 @@ One permanent message in a channel lists every mission. The bot edits that messa
 
 1. Create an app in the [Discord Developer Portal](https://discord.com/developers/applications).
    - **Bot** page: press **Reset Token** and keep the token private. It is the bot's password.
-   - **Installation** page, Guild Install: add the scopes `bot` and `applications.commands`, and the permissions View Channels, Send Messages, Embed Links and Read Message History.
+   - **Installation** page, Guild Install: add the scopes `bot` and `applications.commands`, and the permissions View Channels, Send Messages, Embed Links, Attach Files and Read Message History.
    - Open the install link and add the bot to your server.
 2. Install [Node.js](https://nodejs.org) 24, then download this repository.
 3. In the repository folder, copy `.env.example` to `.env` and paste the token after `DISCORD_TOKEN=`. Git ignores `.env`, so the token is never committed.
@@ -25,6 +25,14 @@ One permanent message in a channel lists every mission. The bot edits that messa
 5. In Discord, run `/setup` and choose the board channel, the posts channel and the GM role. Use separate channels, and stop members from chatting in the board channel so the board stays in view.
 
 The bot needs its permissions in the board channel, the posts channel, and every channel where missions start. To let it ping the GM role, turn on "Allow anyone to @mention this role" for that role.
+
+## Update
+
+Your `.env` file and the `data` folder, which holds the missions, are not part of the download, so replacing the other files keeps both.
+
+1. Stop the bot with Ctrl+C.
+2. Copy the new files over the old ones, and choose to replace them.
+3. Run `npm install` and `npm start` again. The bot updates the board and the open mission posts when it starts.
 
 ## Commands
 
@@ -71,6 +79,7 @@ A table is a named list, and the bot picks one entry at random.
 | `src/bot.ts` | Responds to commands, buttons and menus |
 | `src/rules.ts` | Decides who can do what, and when a mission is full |
 | `src/random.ts` | Rolls random missions |
-| `src/views.ts` | Draws the board and mission messages |
+| `src/views.ts` | Lays out the text and buttons of the board and mission messages |
+| `src/card.ts` | Draws the taskboard pictures |
 | `src/store.ts` | Saves everything in a SQLite file |
 | `src/starter-tables.ts` | Example random tables |
