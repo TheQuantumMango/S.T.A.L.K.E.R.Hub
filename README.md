@@ -19,6 +19,8 @@ One permanent message in a channel lists every mission. The bot edits that messa
    npm start
    ```
 
+   If PowerShell says that running scripts is disabled, type `npm.cmd install` and `npm.cmd start` instead.
+
    The bot is ready when it prints `Logged in as …`. It stays online while that window is open.
 5. In Discord, run `/setup` and choose the board channel, the posts channel and the GM role. Use separate channels, and stop members from chatting in the board channel so the board stays in view.
 
