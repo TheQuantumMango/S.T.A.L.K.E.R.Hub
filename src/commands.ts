@@ -11,6 +11,7 @@ type Sub = SlashCommandSubcommandBuilder;
 
 export const LIMITS = { title: 80, description: 1500, reward: 200, factions: 200, contact: 200, intro: 1000 } as const;
 export const MAX_SLOTS = 20;
+export const MAX_XP = 1_000_000;
 
 const dangerChoices = DANGERS.map((danger) => ({ name: danger, value: danger }));
 
@@ -144,4 +145,43 @@ const table = new SlashCommandBuilder()
       .addIntegerOption((o) => o.setName("entry").setDescription("Entry number from /table list").setRequired(true).setMinValue(1)),
   );
 
-export const commands = [setup, board, mission, table].map((command) => command.toJSON());
+const person = (sub: Sub, description: string): Sub => sub.addUserOption((o) => o.setName("user").setDescription(description));
+
+const xp = new SlashCommandBuilder()
+  .setName("xp")
+  .setDescription("Reputation XP and ranks")
+  .setContexts(InteractionContextType.Guild)
+  .addSubcommand((sub) => {
+    sub
+      .setName("add")
+      .setDescription("Add XP to yourself. GMs can add it to anyone")
+      .addIntegerOption((o) =>
+        o
+          .setName("amount")
+          .setDescription("How much XP. GMs can use a negative number to correct a mistake")
+          .setMinValue(-MAX_XP)
+          .setMaxValue(MAX_XP)
+          .setRequired(true),
+      )
+      .addStringOption((o) => o.setName("note").setDescription("What it was for").setMaxLength(200).setRequired(true))
+      .addIntegerOption((o) => o.setName("mission").setDescription("Mission number, if it was a mission").setMinValue(1).setAutocomplete(true));
+    return person(sub, "Who gets the XP (GMs only, default: you)");
+  })
+  .addSubcommand((sub) => person(sub.setName("check").setDescription("See someone's XP, rank and progress"), "Whose XP (default: yours)"))
+  .addSubcommand((sub) => person(sub.setName("history").setDescription("List every XP change someone has had"), "Whose history (default: yours)"))
+  .addSubcommand((sub) => sub.setName("ranks").setDescription("List the ranks and the XP they need"))
+  .addSubcommand((sub) =>
+    sub
+      .setName("rank-set")
+      .setDescription("Add a rank, or change how much XP it needs (GMs)")
+      .addStringOption((o) => o.setName("rank").setDescription("Rank name").setMaxLength(40).setRequired(true).setAutocomplete(true))
+      .addIntegerOption((o) => o.setName("at").setDescription("XP needed to reach it").setMinValue(0).setMaxValue(MAX_XP).setRequired(true)),
+  )
+  .addSubcommand((sub) =>
+    sub
+      .setName("rank-remove")
+      .setDescription("Remove a rank (GMs)")
+      .addStringOption((o) => o.setName("rank").setDescription("Rank name").setRequired(true).setAutocomplete(true)),
+  );
+
+export const commands = [setup, board, mission, table, xp].map((command) => command.toJSON());

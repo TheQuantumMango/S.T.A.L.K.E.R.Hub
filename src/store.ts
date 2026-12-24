@@ -1,7 +1,9 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { isDeepStrictEqual } from "node:util";
 import { STARTER_TABLES } from "./starter-tables.ts";
+import { OLD_STARTER_RANKS, STARTER_RANKS, type Rank, type XpEvent } from "./xp.ts";
 
 export const DANGERS = ["Low", "Medium", "High", "Extreme"] as const;
 export type Danger = (typeof DANGERS)[number];
@@ -36,6 +38,8 @@ export interface Mission extends MissionFields {
   editedBy: string | null;
   postChannelId: string | null;
   postMessageId: string | null;
+  /** Identifies the picture now on the mission's post, or null if it has none. */
+  cardKey: string | null;
   fullNotified: boolean;
 }
 
@@ -49,6 +53,8 @@ export interface Settings {
   boardMessageId: string | null;
   postsChannelId: string;
   gmRoleId: string;
+  /** Identifies the banner now on the board, or null if it has none. */
+  bannerKey: string | null;
 }
 
 export interface TableEntry {
@@ -73,6 +79,7 @@ const COLUMNS: Record<keyof Omit<Mission, "guildId" | "id">, string> = {
   editedBy: "edited_by",
   postChannelId: "post_channel_id",
   postMessageId: "post_message_id",
+  cardKey: "card_key",
   fullNotified: "full_notified",
 };
 
@@ -119,8 +126,31 @@ CREATE TABLE IF NOT EXISTS table_entries (
   table_name TEXT NOT NULL,
   text TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS xp_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  guild_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  amount INTEGER NOT NULL,
+  note TEXT NOT NULL,
+  mission_id INTEGER,
+  added_by TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS xp_events_by_user ON xp_events (guild_id, user_id);
+CREATE TABLE IF NOT EXISTS ranks (
+  guild_id TEXT NOT NULL,
+  name TEXT NOT NULL COLLATE NOCASE,
+  at INTEGER NOT NULL,
+  PRIMARY KEY (guild_id, name)
+);
 CREATE TABLE IF NOT EXISTS seeded_guilds (guild_id TEXT PRIMARY KEY);
 `;
+
+/** Columns added after the first version. Older databases get them on startup and keep their data. */
+const ADDED_COLUMNS = [
+  ["missions", "card_key"],
+  ["settings", "banner_key"],
+] as const;
 
 type Row = Record<string, string | number | null>;
 
@@ -139,6 +169,10 @@ export class Store {
     if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
     this.db = new DatabaseSync(path);
     this.db.exec(SCHEMA);
+    for (const [table, column] of ADDED_COLUMNS) {
+      const existing = this.db.prepare(`PRAGMA table_info(${table})`).all() as Row[];
+      if (!existing.some((info) => info.name === column)) this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT`);
+    }
   }
 
   close(): void {
@@ -165,13 +199,19 @@ export class Store {
       boardMessageId: row.board_message_id as string | null,
       postsChannelId: row.posts_channel_id as string,
       gmRoleId: row.gm_role_id as string,
+      bannerKey: row.banner_key as string | null,
     };
   }
 
   saveSettings(guildId: string, settings: Settings): void {
     this.db
-      .prepare("INSERT OR REPLACE INTO settings VALUES (?, ?, ?, ?, ?)")
-      .run(guildId, settings.boardChannelId, settings.boardMessageId, settings.postsChannelId, settings.gmRoleId);
+      .prepare(
+        `INSERT OR REPLACE INTO settings (guild_id, board_channel_id, board_message_id, posts_channel_id, gm_role_id, banner_key)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        guildId, settings.boardChannelId, settings.boardMessageId, settings.postsChannelId, settings.gmRoleId, settings.bannerKey,
+      );
   }
 
   createMission(guildId: string, creatorId: string, fields: MissionFields): Mission {
@@ -201,6 +241,12 @@ export class Store {
   /** Missions on the board, oldest first. */
   openMissions(guildId: string): Mission[] {
     const rows = this.db.prepare("SELECT * FROM missions WHERE guild_id = ? AND status != 'CLOSED' ORDER BY id").all(guildId) as Row[];
+    return rows.map(toMission);
+  }
+
+  /** Every mission, closed ones included, newest first. */
+  allMissions(guildId: string): Mission[] {
+    const rows = this.db.prepare("SELECT * FROM missions WHERE guild_id = ? ORDER BY id DESC").all(guildId) as Row[];
     return rows.map(toMission);
   }
 
@@ -254,5 +300,56 @@ export class Store {
   entries(guildId: string): TableEntry[] {
     const rows = this.db.prepare("SELECT * FROM table_entries WHERE guild_id = ? ORDER BY table_name, id").all(guildId) as Row[];
     return rows.map((row) => ({ id: row.id as number, tableName: row.table_name as string, text: row.text as string }));
+  }
+
+  addXp(guildId: string, event: Omit<XpEvent, "id" | "createdAt">): void {
+    this.db
+      .prepare("INSERT INTO xp_events (guild_id, user_id, amount, note, mission_id, added_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .run(guildId, event.userId, event.amount, event.note, event.missionId, event.addedBy, Math.floor(Date.now() / 1000));
+  }
+
+  /** A person's XP is always the sum of their events, so the history explains the total. */
+  xpTotal(guildId: string, userId: string): number {
+    const row = this.db.prepare("SELECT COALESCE(SUM(amount), 0) AS total FROM xp_events WHERE guild_id = ? AND user_id = ?").get(guildId, userId) as Row;
+    return row.total as number;
+  }
+
+  /** Newest first. */
+  xpEvents(guildId: string, userId: string): XpEvent[] {
+    const rows = this.db.prepare("SELECT * FROM xp_events WHERE guild_id = ? AND user_id = ? ORDER BY id DESC").all(guildId, userId) as Row[];
+    return rows.map((row) => ({
+      id: row.id as number,
+      userId: row.user_id as string,
+      amount: row.amount as number,
+      note: row.note as string,
+      missionId: row.mission_id as number | null,
+      addedBy: row.added_by as string,
+      createdAt: row.created_at as number,
+    }));
+  }
+
+  /** Lowest rank first. A server with no ranks gets the starter ones. */
+  ranks(guildId: string): Rank[] {
+    const read = () =>
+      (this.db.prepare("SELECT name, at FROM ranks WHERE guild_id = ? ORDER BY at").all(guildId) as Row[]).map((row) => ({
+        name: row.name as string,
+        at: row.at as number,
+      }));
+    const ranks = read();
+    if (ranks.length > 0 && !isDeepStrictEqual(ranks, OLD_STARTER_RANKS)) return ranks;
+    this.transaction(() => {
+      this.db.prepare("DELETE FROM ranks WHERE guild_id = ?").run(guildId);
+      for (const rank of STARTER_RANKS) this.setRank(guildId, rank);
+    });
+    return read();
+  }
+
+  /** Adds a rank, or changes the XP of the one with this name. */
+  setRank(guildId: string, rank: Rank): void {
+    this.db.prepare("INSERT OR REPLACE INTO ranks (guild_id, name, at) VALUES (?, ?, ?)").run(guildId, rank.name, rank.at);
+  }
+
+  removeRank(guildId: string, name: string): boolean {
+    return this.db.prepare("DELETE FROM ranks WHERE guild_id = ? AND name = ?").run(guildId, name).changes > 0;
   }
 }

@@ -1,6 +1,7 @@
 import { Client, Events, GatewayIntentBits, type Guild } from "discord.js";
 import { Bot } from "./bot.ts";
 import { commands } from "./commands.ts";
+import { loadIcons, uploadIcons } from "./icons.ts";
 import { Store } from "./store.ts";
 
 const token = process.env.DISCORD_TOKEN;
@@ -30,7 +31,23 @@ async function register(guild: Guild): Promise<void> {
 
 client.once(Events.ClientReady, async (ready) => {
   console.log(`Logged in as ${ready.user.tag}`);
-  await Promise.all(ready.guilds.cache.map(register));
+  let iconsLoaded = true;
+  await loadIcons(ready.application).catch((error) => {
+    iconsLoaded = false;
+    console.error("Could not load the icons:", error);
+  });
+  await Promise.all(
+    ready.guilds.cache.map(async (guild) => {
+      await register(guild);
+      await bot.refreshAll(guild.id);
+    }),
+  );
+  if (!iconsLoaded) return;
+  // Discord limits how fast emojis can be added, so the first upload runs after everything else works.
+  const added = await uploadIcons(ready.application, "icons");
+  if (added === 0) return;
+  console.log(`Uploaded ${added} icons`);
+  await Promise.all(ready.guilds.cache.map((guild) => bot.refreshAll(guild.id)));
 });
 client.on(Events.GuildCreate, register);
 client.on(Events.InteractionCreate, (interaction) => bot.handle(interaction));

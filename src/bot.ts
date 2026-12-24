@@ -1,4 +1,5 @@
 import {
+  AttachmentBuilder,
   DiscordAPIError,
   EmbedBuilder,
   MessageFlags,
@@ -13,14 +14,19 @@ import {
   type StringSelectMenuInteraction,
   type TextChannel,
 } from "discord.js";
+import { BANNER_KEY, cardKey, drawBanner, drawCard, type Card } from "./card.ts";
 import { LIMITS } from "./commands.ts";
+import { icon } from "./icons.ts";
 import { missionTypes, rollMission, TABLE_NAME } from "./random.ts";
 import { canManage, checkEdit, checkLaunch, checkSlots, countJoined, isFull, nextSignup, UserError } from "./rules.ts";
 import type { Danger, Mission, MissionFields, OpenStatus, Settings, SignupKind, Store } from "./store.ts";
-import { boardView, clip, missionView, rosterView, type Filter, type View } from "./views.ts";
+import { boardView, clip, missionView, ranksText, rosterView, xpChangeView, xpHistoryView, xpView, type Filter, type View } from "./views.ts";
 
 type Command = ChatInputCommandInteraction<"cached">;
 
+type Reply = View & { files?: AttachmentBuilder[] };
+
+const CARD_CACHE_SIZE = 50;
 const EPHEMERAL = MessageFlags.Ephemeral;
 
 /** Slash command options are single-line, so people type \n for a line break. */
@@ -35,6 +41,7 @@ function isCode(error: unknown, code: number): boolean {
 export class Bot {
   private client: Client;
   private store: Store;
+  private cards = new Map<string, Card>();
 
   constructor(client: Client, store: Store) {
     this.client = client;
@@ -88,24 +95,96 @@ export class Bot {
     return channel as TextChannel;
   }
 
-  private view(mission: Mission): View {
-    return missionView(mission, this.store.signups(mission.guildId, mission.id));
+  private card(mission: Mission): Card {
+    const key = cardKey(mission);
+    let card = this.cards.get(key);
+    if (!card) {
+      card = drawCard(mission);
+      if (this.cards.size >= CARD_CACHE_SIZE) this.cards.delete(this.cards.keys().next().value!);
+      this.cards.set(key, card);
+    }
+    return card;
+  }
+
+  private view(mission: Mission, hasCard: boolean): View {
+    return missionView(mission, this.store.signups(mission.guildId, mission.id), hasCard ? this.card(mission) : null);
+  }
+
+  private cardFile(mission: Mission): AttachmentBuilder {
+    return new AttachmentBuilder(this.card(mission).png, {
+      name: `task-${mission.id}.png`,
+      description: clip(`${mission.title}. Danger: ${mission.danger}. Reward: ${mission.reward}. ${mission.description}`, 1000),
+    });
+  }
+
+  /** A private copy of the mission, with its card if the bot may attach files here. */
+  private privateView(mission: Mission, canAttach: boolean): Reply {
+    return { ...this.view(mission, canAttach), files: canAttach ? [this.cardFile(mission)] : [] };
+  }
+
+  private canAttach(channel: TextChannel): boolean {
+    return channel.permissionsFor(this.client.user!)?.has(PermissionFlagsBits.AttachFiles) ?? false;
+  }
+
+  /**
+   * The mission's public post. Discord keeps a message's picture unless told otherwise, so the
+   * card is only uploaded when it is missing or out of date.
+   */
+  private post(mission: Mission, channel: TextChannel) {
+    const key = cardKey(mission);
+    if (mission.cardKey === key) return { payload: this.view(mission, true), key };
+    const attach = this.canAttach(channel);
+    const files = attach ? [this.cardFile(mission)] : [];
+    return { payload: { ...this.view(mission, attach), files, attachments: [] }, key: attach ? key : null };
+  }
+
+  /** Brings every open mission's post and the board up to date, so a new version shows straight away. */
+  async refreshAll(guildId: string): Promise<void> {
+    if (!this.store.getSettings(guildId)) return;
+    for (const mission of this.store.openMissions(guildId)) {
+      await this.updatePost(mission).catch((error) => console.error(`Could not update the post for mission ${mission.id}:`, error));
+    }
+    await this.updateBoard(guildId).catch((error) => console.error("Could not update the board:", error));
+  }
+
+  private async updatePost(mission: Mission): Promise<void> {
+    if (!mission.postChannelId || !mission.postMessageId) return;
+    const channel = await this.channel(mission.postChannelId);
+    const { payload, key } = this.post(mission, channel);
+    try {
+      await channel.messages.edit(mission.postMessageId, payload);
+      this.store.updateMission(mission.guildId, mission.id, { cardKey: key });
+    } catch (error) {
+      if (!isCode(error, RESTJSONErrorCodes.UnknownMessage)) throw error;
+      // Someone deleted the post. The mission stays on the board, without a link.
+      this.store.updateMission(mission.guildId, mission.id, { postChannelId: null, postMessageId: null, cardKey: null });
+    }
   }
 
   /** Edits the permanent board in place, or posts it again if someone deleted it. */
   private async updateBoard(guildId: string): Promise<void> {
     const settings = this.settings(guildId);
     const channel = await this.channel(settings.boardChannelId);
+    const attach = this.canAttach(channel);
+    const bannerKey = attach ? BANNER_KEY : null;
+    const banner = () => ({
+      files: attach ? [new AttachmentBuilder(drawBanner(), { name: "taskboard.png", description: "S.T.A.L.K.E.R. Taskboard" })] : [],
+    });
     if (settings.boardMessageId) {
+      const upload = attach && settings.bannerKey !== BANNER_KEY;
       try {
-        await channel.messages.edit(settings.boardMessageId, boardView(this.store, guildId));
+        await channel.messages.edit(settings.boardMessageId, {
+          ...boardView(this.store, guildId),
+          ...(upload ? { ...banner(), attachments: [] } : {}),
+        });
+        if (upload) this.store.saveSettings(guildId, { ...settings, bannerKey });
         return;
       } catch (error) {
         if (!isCode(error, RESTJSONErrorCodes.UnknownMessage)) throw error;
       }
     }
-    const message = await channel.send(boardView(this.store, guildId));
-    this.store.saveSettings(guildId, { ...settings, boardMessageId: message.id });
+    const message = await channel.send({ ...boardView(this.store, guildId), ...banner() });
+    this.store.saveSettings(guildId, { ...settings, boardMessageId: message.id, bannerKey });
   }
 
   /**
@@ -114,10 +193,9 @@ export class Bot {
    */
   private async sync(mission: Mission, alreadyShownIn?: string): Promise<string> {
     const problems: string[] = [];
-    if (mission.postChannelId && mission.postMessageId && mission.postMessageId !== alreadyShownIn) {
+    if (mission.postMessageId !== alreadyShownIn || mission.cardKey !== cardKey(mission)) {
       try {
-        const channel = await this.channel(mission.postChannelId);
-        await channel.messages.edit(mission.postMessageId, this.view(mission));
+        await this.updatePost(mission);
       } catch (error) {
         console.error(`Could not update the post for mission ${mission.id}:`, error);
         problems.push("mission post");
@@ -139,8 +217,14 @@ export class Bot {
     let published = mission;
     try {
       const channel = await this.channel(this.settings(mission.guildId).postsChannelId);
-      const message = await channel.send({ content: "📢 **New mission on the board**", ...this.view(mission) });
-      published = this.store.updateMission(mission.guildId, mission.id, { postChannelId: channel.id, postMessageId: message.id });
+      const { payload, key } = this.post(mission, channel);
+      const message = await channel.send({ content: `${icon("new_task", "📢")} **New mission on the board**`, ...payload });
+      published = this.store.updateMission(mission.guildId, mission.id, {
+        postChannelId: channel.id,
+        postMessageId: message.id,
+        cardKey: key,
+      });
+      if (!key) warning = `\n⚠️ I need the Attach Files permission in <#${channel.id}> to add the mission's picture.`;
     } catch (error) {
       console.error(`Could not post mission ${mission.id}:`, error);
       warning = "\n⚠️ Saved, but I couldn't post it. Check that I can view, send messages and embed links in the posts channel.";
@@ -165,7 +249,7 @@ export class Bot {
     try {
       const channel = await this.channel(settings.postsChannelId);
       await channel.send({
-        content: `✅ ${label(mission)} has all its slots filled! ${mentions}\nA GM can start it with \`/mission launch id:${mission.id}\``,
+        content: `${icon("task_done", "✅")} ${label(mission)} has all its slots filled! ${mentions}\nA GM can start it with \`/mission launch id:${mission.id}\``,
         allowedMentions: mission.fullNotified ? { parse: [] } : { users, roles },
       });
     } catch (error) {
@@ -177,12 +261,17 @@ export class Bot {
 
   private async command(interaction: Command): Promise<void> {
     const name = [interaction.commandName, interaction.options.getSubcommand(false)].filter(Boolean).join(" ");
+    if (name === "xp add") {
+      // Everyone sees XP being added, which keeps self-reported XP honest.
+      await interaction.reply(this.addXp(interaction));
+      return;
+    }
     await interaction.deferReply({ flags: EPHEMERAL });
     const reply = await this.run(name, interaction);
     await interaction.editReply(typeof reply === "string" ? { content: reply } : reply);
   }
 
-  private run(name: string, interaction: Command): Promise<string | View> {
+  private run(name: string, interaction: Command): Promise<string | Reply> {
     switch (name) {
       case "setup": return this.setup(interaction);
       case "board": return this.repostBoard(interaction);
@@ -198,6 +287,11 @@ export class Bot {
       case "table list": return this.listTables(interaction);
       case "table add": return this.addEntry(interaction);
       case "table remove": return this.removeEntry(interaction);
+      case "xp check": return this.checkXp(interaction);
+      case "xp history": return this.xpHistory(interaction);
+      case "xp ranks": return this.listRanks(interaction);
+      case "xp rank-set": return this.setRank(interaction);
+      case "xp rank-remove": return this.removeRank(interaction);
       default: throw new UserError("I don't know that command.");
     }
   }
@@ -212,6 +306,7 @@ export class Bot {
       boardMessageId: previous?.boardChannelId === boardChannelId ? previous.boardMessageId : null,
       postsChannelId: options.getChannel("posts", true).id,
       gmRoleId: options.getRole("gm_role", true).id,
+      bannerKey: previous?.boardChannelId === boardChannelId ? previous.bannerKey : null,
     });
     this.store.seedTables(guildId);
     try {
@@ -337,8 +432,9 @@ export class Bot {
     return `Updated ${label(mission)}.${warning}`;
   }
 
-  private async show(interaction: Command): Promise<View> {
-    return this.view(this.mission(interaction.guildId, interaction.options.getInteger("id", true)));
+  private async show(interaction: Command): Promise<Reply> {
+    const mission = this.mission(interaction.guildId, interaction.options.getInteger("id", true));
+    return this.privateView(mission, interaction.appPermissions.has(PermissionFlagsBits.AttachFiles));
   }
 
   private async roster(interaction: Command): Promise<View> {
@@ -356,11 +452,11 @@ export class Bot {
     const users = signups.filter((signup) => signup.kind.endsWith("_joined")).map((signup) => signup.userId);
     const embed = new EmbedBuilder()
       .setTitle(`#${mission.id} · ${mission.title}`)
-      .setColor(0x9b1c1c)
+      .setColor(0xd8392f)
       .setDescription(mission.intro || mission.description);
     if (mission.contact) embed.addFields({ name: "Contact", value: mission.contact });
     const message = {
-      content: `🔴 **Mission launched!** Head to <#${mission.startChannelId}>. ${users.map((id) => `<@${id}>`).join(" ")}`,
+      content: `${icon("update_task", "🔴")} **Mission launched!** Head to <#${mission.startChannelId}>. ${users.map((id) => `<@${id}>`).join(" ")}`,
       embeds: [embed],
       allowedMentions: { users },
     };
@@ -411,8 +507,8 @@ export class Bot {
       content: users.map((id) => `<@${id}>`).join(" "),
       embeds: [
         new EmbedBuilder()
-          .setTitle(`📻 #${mission.id} · ${mission.title}`)
-          .setColor(0xc9a227)
+          .setTitle(`${icon("pda_info", "📻")} #${mission.id} · ${mission.title}`)
+          .setColor(0xdcd66a)
           .setDescription(withLineBreaks(options.getString("message", true)))
           .addFields({ name: "From", value: `<@${user.id}>` }),
       ],
@@ -450,6 +546,57 @@ export class Bot {
     return `Removed entry ${id}.`;
   }
 
+  private addXp(interaction: Command): View {
+    const { guildId, user, member, options } = interaction;
+    const target = options.getUser("user") ?? user;
+    const amount = options.getInteger("amount", true);
+    const missionId = options.getInteger("mission");
+    const isGm = this.isGm(member);
+    if (target.id !== user.id && !isGm) throw new UserError("You can only add XP to yourself. A GM can add it to other people.");
+    if (target.bot) throw new UserError("Bots can't earn XP.");
+    if (amount === 0) throw new UserError("The amount can't be 0.");
+    if (amount < 0 && !isGm) throw new UserError("Only GMs can take XP away. Ask one to correct a mistake.");
+    const mission = missionId === null ? null : this.mission(guildId, missionId);
+    const before = this.store.xpTotal(guildId, target.id);
+    const after = before + amount;
+    if (after < 0) throw new UserError(`That would leave less than 0 XP. They have ${before}.`);
+    const note = options.getString("note", true);
+    this.store.addXp(guildId, { userId: target.id, amount, note, missionId, addedBy: user.id });
+    return xpChangeView({ userId: target.id, addedBy: user.id, amount, note, mission, before, after }, this.store.ranks(guildId));
+  }
+
+  private async checkXp({ guildId, user, options }: Command): Promise<View> {
+    return xpView(this.store, guildId, (options.getUser("user") ?? user).id);
+  }
+
+  private async xpHistory({ guildId, user, options }: Command): Promise<View> {
+    return xpHistoryView(this.store, guildId, (options.getUser("user") ?? user).id);
+  }
+
+  private async listRanks({ guildId }: Command): Promise<string> {
+    return clip(ranksText(this.store.ranks(guildId)), 2000);
+  }
+
+  private async setRank({ guildId, member, options }: Command): Promise<string> {
+    this.requireGm(member);
+    const rank = { name: options.getString("rank", true).trim(), at: options.getInteger("at", true) };
+    if (!rank.name) throw new UserError("The rank needs a name.");
+    const clash = this.store.ranks(guildId).find((other) => other.at === rank.at && other.name.toLowerCase() !== rank.name.toLowerCase());
+    if (clash) throw new UserError(`${clash.name} already needs ${clash.at} XP. Pick another number, or remove that rank first.`);
+    this.store.setRank(guildId, rank);
+    return clip(`Saved. The ranks are now:\n${ranksText(this.store.ranks(guildId))}`, 2000);
+  }
+
+  private async removeRank({ guildId, member, options }: Command): Promise<string> {
+    this.requireGm(member);
+    const name = options.getString("rank", true).trim();
+    const ranks = this.store.ranks(guildId);
+    if (!ranks.some((rank) => rank.name.toLowerCase() === name.toLowerCase())) throw new UserError(`There is no rank called "${name}".`);
+    if (ranks.length === 1) throw new UserError("This is the last rank. Add another one before you remove it.");
+    this.store.removeRank(guildId, name);
+    return clip(`Removed. The ranks are now:\n${ranksText(this.store.ranks(guildId))}`, 2000);
+  }
+
   // Buttons, menus and suggestions
 
   private async button(interaction: ButtonInteraction<"cached">): Promise<void> {
@@ -459,12 +606,16 @@ export class Bot {
       await interaction.update(boardView(this.store, guildId, target as Filter, Number(page)));
     } else if (action === "roster") {
       await interaction.reply({ ...rosterView(this.store, guildId), flags: EPHEMERAL });
+    } else if (action === "xp") {
+      const view = xpHistoryView(this.store, guildId, target!, Number(page));
+      if (detail === "open") await interaction.reply({ ...view, flags: EPHEMERAL });
+      else await interaction.update(view);
     } else if (action === "signup") {
       const mission = this.mission(guildId, Number(target));
       const signups = this.store.signups(guildId, mission.id);
       const next = nextSignup(mission, signups, user.id, detail as SignupKind, this.isGm(interaction.member));
       this.store.setSignup(guildId, mission.id, user.id, next);
-      await interaction.update(this.view(mission));
+      await interaction.update(this.view(mission, interaction.message.attachments.size > 0));
       await this.sync(mission, interaction.message.id);
       await this.announceIfFilled(mission, isFull(mission, signups));
     }
@@ -472,7 +623,8 @@ export class Bot {
 
   private async pick(interaction: StringSelectMenuInteraction<"cached">): Promise<void> {
     const mission = this.mission(interaction.guildId, Number(interaction.values[0]));
-    await interaction.reply({ ...this.view(mission), flags: EPHEMERAL });
+    const canAttach = interaction.appPermissions.has(PermissionFlagsBits.AttachFiles);
+    await interaction.reply({ ...this.privateView(mission, canAttach), flags: EPHEMERAL });
   }
 
   private async autocomplete(interaction: AutocompleteInteraction<"cached">): Promise<void> {
@@ -484,6 +636,12 @@ export class Bot {
         .openMissions(interaction.guildId)
         .reverse()
         .map((mission) => ({ name: clip(`#${mission.id} · ${mission.title} (${mission.status})`, 100), value: mission.id }));
+    } else if (focused.name === "mission") {
+      choices = this.store
+        .allMissions(interaction.guildId)
+        .map((mission) => ({ name: clip(`#${mission.id} · ${mission.title} (${mission.status})`, 100), value: mission.id }));
+    } else if (focused.name === "rank") {
+      choices = this.store.ranks(interaction.guildId).map((rank) => ({ name: rank.name, value: rank.name }));
     } else {
       const entries = this.store.entries(interaction.guildId);
       const names = focused.name === "type" ? missionTypes(entries) : [...new Set(entries.map((entry) => entry.tableName))];
