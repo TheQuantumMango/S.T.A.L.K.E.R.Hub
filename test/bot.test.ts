@@ -258,22 +258,22 @@ test("players add XP to themselves, and GMs to anyone", async () => {
   await add("ann");
   const text = (reply: any): string => reply.embeds[0].data.description;
 
-  const first = await run("ann", "xp add", { amount: 60, note: "Boar hunt", mission: 1 });
+  const first = await run("ann", "xp add", { amount: 6, note: "Boar hunt", mission: 1 });
   assert.equal(first.flags, undefined);
-  assert.match(text(first), /0 → 60 XP[^]*Novice[^]*60%\*\* to Trainee \(40 XP to go\)/);
+  assert.match(text(first), /0 → 6 XP[^]*Rookie[^]*60%\*\* to Experienced \(4 XP to go\)/);
   assert.match(text(first), /Mission #1 · Delivery/);
-  assert.match(text(await run("gm1", "xp add", { amount: 50, note: "Good RP", user: "ann" })), /60 → 110 XP[^]*Rank up: Novice → \*\*Trainee[^]*Added by <@gm1>/);
+  assert.match(text(await run("gm1", "xp add", { amount: 5, note: "Good RP", user: "ann" })), /6 → 11 XP[^]*Rank up: Rookie → \*\*Experienced[^]*Added by <@gm1>/);
 
   assert.match((await run("bob", "xp add", { amount: 5, note: "x", user: "ann" })).content, /only add XP to yourself/);
   assert.match((await run("ann", "xp add", { amount: -5, note: "x" })).content, /Only GMs can take XP away/);
   assert.match((await run("gm1", "xp add", { amount: -500, note: "x", user: "ann" })).content, /less than 0/);
   assert.match((await run("ann", "xp add", { amount: 5, note: "x", mission: 9 })).content, /no mission #9/);
   assert.match((await run("gm1", "xp add", { amount: 5, note: "x", user: "robot" })).content, /Bots/);
-  assert.equal(store.xpTotal("guild", "ann"), 110);
+  assert.equal(store.xpTotal("guild", "ann"), 11);
 
-  assert.match(text(await run("bob", "xp check", { user: "ann" })), /110 XP/);
+  assert.match(text(await run("bob", "xp check", { user: "ann" })), /11 XP/);
   const history = text(await run("bob", "xp history", { user: "ann" }));
-  assert.match(history, /\+50\*\* · Good RP · by <@gm1>[^]*\+60\*\* · Boar hunt · mission #1/);
+  assert.match(history, /\+5\*\* · Good RP · by <@gm1>[^]*\+6\*\* · Boar hunt · mission #1/);
 });
 
 test("long XP histories have pages", async () => {
@@ -287,8 +287,8 @@ test("long XP histories have pages", async () => {
 
 test("GMs change the ranks", async () => {
   const { run } = harness();
-  assert.match((await run("ann", "xp rank-set", { rank: "Rookie", at: 10 })).content, /Only GMs/);
-  assert.match((await run("admin", "xp rank-set", { rank: "Rookie", at: 100 })).content, /Trainee already needs 100/);
-  assert.match((await run("admin", "xp rank-set", { rank: "trainee", at: 150 })).content, /\*\*trainee\*\* · 150 XP/);
-  assert.doesNotMatch((await run("admin", "xp rank-remove", { rank: "legend" })).content, /Legend/);
+  assert.match((await run("ann", "xp rank-set", { rank: "Legend", at: 100 })).content, /Only GMs/);
+  assert.match((await run("admin", "xp rank-set", { rank: "Legend", at: 30 })).content, /Veteran already needs 30/);
+  assert.match((await run("admin", "xp rank-set", { rank: "veteran", at: 35 })).content, /\*\*veteran\*\* · 35 XP/);
+  assert.doesNotMatch((await run("admin", "xp rank-remove", { rank: "expert" })).content, /Expert/);
 });

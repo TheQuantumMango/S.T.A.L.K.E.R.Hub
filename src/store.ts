@@ -1,8 +1,9 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { isDeepStrictEqual } from "node:util";
 import { STARTER_TABLES } from "./starter-tables.ts";
-import { STARTER_RANKS, type Rank, type XpEvent } from "./xp.ts";
+import { OLD_STARTER_RANKS, STARTER_RANKS, type Rank, type XpEvent } from "./xp.ts";
 
 export const DANGERS = ["Low", "Medium", "High", "Extreme"] as const;
 export type Danger = (typeof DANGERS)[number];
@@ -335,8 +336,11 @@ export class Store {
         at: row.at as number,
       }));
     const ranks = read();
-    if (ranks.length > 0) return ranks;
-    for (const rank of STARTER_RANKS) this.setRank(guildId, rank);
+    if (ranks.length > 0 && !isDeepStrictEqual(ranks, OLD_STARTER_RANKS)) return ranks;
+    this.transaction(() => {
+      this.db.prepare("DELETE FROM ranks WHERE guild_id = ?").run(guildId);
+      for (const rank of STARTER_RANKS) this.setRank(guildId, rank);
+    });
     return read();
   }
 

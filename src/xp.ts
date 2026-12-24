@@ -15,8 +15,16 @@ export interface XpEvent {
   createdAt: number;
 }
 
-/** Placeholder ranks for a new server. GMs change them with /xp rank-set and /xp rank-remove. */
+/** Ranks for a new server. The steps up are 10, 20 and 40 XP. GMs change them with /xp rank-set and /xp rank-remove. */
 export const STARTER_RANKS: Rank[] = [
+  { name: "Rookie", at: 0 },
+  { name: "Experienced", at: 10 },
+  { name: "Veteran", at: 30 },
+  { name: "Expert", at: 70 },
+];
+
+/** The placeholders from before the real ranks were chosen. Servers that never changed them get the ranks above. */
+export const OLD_STARTER_RANKS: Rank[] = [
   { name: "Novice", at: 0 },
   { name: "Trainee", at: 100 },
   { name: "Experienced", at: 250 },
